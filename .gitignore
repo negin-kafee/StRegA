@@ -131,3 +131,28 @@ dmypy.json
 *.swp
 /HuggingFace
 /Xmodels
+
+# Project-specific: keep on cluster only
+checkpoints/
+results/
+logs/
+wandb/
+tracking/
+.vscode/
+*.sbatch
+*.nii
+*.nii.gz
+*.h5
+*.hdf5
+*.pth.tar
+EXPERIMENTS.md
+FAST_AUDIT_REPORT.md
+
+# Cluster scripts (sbatch, shell wrappers)
+scripts/*.sh
+scripts/*.sbatch
+scripts/eval_10configs.py
+scripts/eval_mood_ixi_all.py
+scripts/eval_sweep_fast.py
+scripts/evaluate_all.py
+scripts/evaluate_threshold_sweep.py

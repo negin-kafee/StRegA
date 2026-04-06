@@ -46,7 +46,8 @@ from torch.cuda.amp import autocast
 from torchio import transforms
 
 # Default threshold for initial anomaly detection (values above this are considered anomalies)
-DEFAULT_ANOMALY_THRESHOLD = 0.2
+# Note: Lower threshold = more sensitive detection. 0.01 works well for BraTS tumors.
+DEFAULT_ANOMALY_THRESHOLD = 0.01
 
 
 def load_model_from_checkpoint(checkpoint_path, device, checkpoint_format='pth.tar'):
@@ -265,6 +266,97 @@ def detect_anomalies(model, volume, device, area_threshold=256,
     final[~brain_mask] = 0
     
     return final, diff_map, reconstruction.cpu().numpy()
+
+
+def detect_anomalies_wrapped(model, volume, device, area_threshold, anomaly_threshold, is_wrapped=False):
+    """
+    Detect anomalies - handles both regular and DataParallel-wrapped models.
+    
+    Args:
+        model: Loaded model (regular or DataParallel-wrapped)
+        volume: Preprocessed volume tensor  
+        device: torch device
+        area_threshold: Minimum area for morphological opening
+        anomaly_threshold: Initial threshold for anomaly detection
+        is_wrapped: Whether model is wrapped for DataParallel (only returns reconstruction)
+    
+    Returns:
+        Tuple of (anomaly_mask, diff_map, reconstruction)
+    """
+    volume = volume.to(device)
+    
+    # Normalize per-slice to match training pipeline exactly
+    volume_flat = volume.view(volume.shape[0], 1, -1)
+    min_vals = volume_flat.min(dim=2, keepdim=True).values
+    max_vals = volume_flat.max(dim=2, keepdim=True).values
+    
+    valid_max = max_vals != 0
+    volume_flat_norm = torch.where(
+        valid_max,
+        (volume_flat - min_vals) / torch.where(valid_max, max_vals, torch.ones_like(max_vals)),
+        volume_flat
+    )
+    volume_norm = volume_flat_norm.view(volume.shape)
+    volume_norm = torch.nan_to_num(volume_norm, nan=0.0)
+    
+    # Run inference
+    with torch.no_grad():
+        with autocast():
+            if is_wrapped:
+                reconstruction = model(volume_norm)  # DataParallel wrapper returns only reconstruction
+            else:
+                reconstruction, _ = model(volume_norm)  # Regular model returns tuple
+    
+    reconstruction = reconstruction.float()
+    
+    # Calculate difference (reconstruction error)
+    diff_map = (reconstruction.cpu().numpy() - volume_norm.cpu().numpy())
+    
+    # Post-processing pipeline
+    m_diff_mask = diff_map.copy()
+    m_diff_mask[m_diff_mask < 0] = 0
+    m_diff_mask[m_diff_mask > anomaly_threshold] = 1
+    
+    if m_diff_mask.max() > 0:
+        val = filters.threshold_otsu(m_diff_mask)
+        thr = m_diff_mask > val
+    else:
+        thr = m_diff_mask > 0
+    thr = thr.astype(float)
+    thr[thr < 0] = 0
+    
+    # Morphological opening
+    final = np.zeros_like(thr)
+    for i in range(thr.shape[0]):
+        final[i, 0] = morphology.area_opening(
+            thr[i, 0].astype(bool), 
+            area_threshold=area_threshold
+        ).astype(float)
+    
+    # Remove detections outside brain mask
+    brain_mask = volume_norm.cpu().numpy() > 0
+    final[~brain_mask] = 0
+    
+    return final, diff_map, reconstruction.cpu().numpy()
+
+
+def process_single_volume_wrapped(model, volume, device, area_threshold, anomaly_threshold, is_wrapped=False):
+    """Process a single volume with wrapped model support."""
+    anomaly_mask, diff_map, reconstruction = detect_anomalies_wrapped(
+        model, volume, device, area_threshold, anomaly_threshold, is_wrapped
+    )
+    
+    num_anomalous = np.sum(anomaly_mask > 0)
+    total_voxels = np.prod(anomaly_mask.shape)
+    anomaly_percentage = (num_anomalous / total_voxels) * 100
+    
+    stats = {
+        'anomalous_voxels': int(num_anomalous),
+        'total_voxels': int(total_voxels),
+        'anomaly_percentage': float(anomaly_percentage)
+    }
+    
+    return anomaly_mask, diff_map, reconstruction, stats
 
 
 def save_results(output_dir, anomaly_mask, diff_map, reconstruction, 

@@ -44,6 +44,65 @@ def dice_coefficient(true_mask, pred_mask, non_seg_score=1.0):
     return 2. * intersection.sum() / im_sum
 
 
+def dice_per_slice(true_mask, pred_mask, axis=2, non_seg_score=1.0):
+    """
+    Compute Dice coefficient per slice along a given axis.
+    
+    Args:
+        true_mask: Ground truth binary mask (3D)
+        pred_mask: Predicted binary mask (3D)
+        axis: Axis along which to compute per-slice DICE (default: 2, axial slices)
+        non_seg_score: Score to return when both slices are empty
+    
+    Returns:
+        Dictionary with:
+            - 'per_slice': list of DICE scores for each slice
+            - 'mean': mean DICE across slices (excluding empty slices)
+            - 'mean_all': mean DICE across all slices (including empty)
+            - 'std': standard deviation of DICE scores
+            - 'num_slices': total number of slices
+            - 'num_nonempty': number of slices with GT or prediction
+    """
+    assert true_mask.shape == pred_mask.shape, \
+        f"Shape mismatch: {true_mask.shape} vs {pred_mask.shape}"
+    
+    true_mask = np.asarray(true_mask).astype(bool)
+    pred_mask = np.asarray(pred_mask).astype(bool)
+    
+    num_slices = true_mask.shape[axis]
+    dice_scores = []
+    nonempty_scores = []
+    
+    for i in range(num_slices):
+        if axis == 0:
+            true_slice = true_mask[i, :, :]
+            pred_slice = pred_mask[i, :, :]
+        elif axis == 1:
+            true_slice = true_mask[:, i, :]
+            pred_slice = pred_mask[:, i, :]
+        else:  # axis == 2
+            true_slice = true_mask[:, :, i]
+            pred_slice = pred_mask[:, :, i]
+        
+        im_sum = true_slice.sum() + pred_slice.sum()
+        if im_sum == 0:
+            dice_scores.append(non_seg_score)
+        else:
+            intersection = np.logical_and(true_slice, pred_slice).sum()
+            dice = 2. * intersection / im_sum
+            dice_scores.append(dice)
+            nonempty_scores.append(dice)
+    
+    return {
+        'per_slice': dice_scores,
+        'mean': np.mean(nonempty_scores) if nonempty_scores else non_seg_score,
+        'mean_all': np.mean(dice_scores),
+        'std': np.std(nonempty_scores) if nonempty_scores else 0.0,
+        'num_slices': num_slices,
+        'num_nonempty': len(nonempty_scores)
+    }
+
+
 def precision_score(true_mask, pred_mask):
     """
     Compute precision: TP / (TP + FP)
@@ -143,18 +202,19 @@ def specificity_score(true_mask, pred_mask):
     return true_negatives / actual_negatives
 
 
-def compute_all_metrics(true_mask, pred_mask):
+def compute_all_metrics(true_mask, pred_mask, include_per_slice=True):
     """
     Compute all evaluation metrics.
     
     Args:
         true_mask: Ground truth binary mask
         pred_mask: Predicted binary mask
+        include_per_slice: Whether to include per-slice DICE metrics
     
     Returns:
         Dictionary of metrics
     """
-    return {
+    metrics = {
         'dice': dice_coefficient(true_mask, pred_mask),
         'precision': precision_score(true_mask, pred_mask),
         'recall': recall_score(true_mask, pred_mask),
@@ -163,6 +223,15 @@ def compute_all_metrics(true_mask, pred_mask):
         'gt_volume': np.sum(true_mask.astype(bool)),
         'pred_volume': np.sum(pred_mask.astype(bool))
     }
+    
+    if include_per_slice and len(true_mask.shape) == 3:
+        slice_dice = dice_per_slice(true_mask, pred_mask)
+        metrics['dice_per_slice_mean'] = slice_dice['mean']
+        metrics['dice_per_slice_std'] = slice_dice['std']
+        metrics['dice_per_slice_values'] = slice_dice['per_slice']
+        metrics['num_nonempty_slices'] = slice_dice['num_nonempty']
+    
+    return metrics
 
 
 def load_nifti_mask(path, binarize=True, threshold=0):
@@ -304,7 +373,9 @@ def main():
         results.append(metrics)
         
         if args.verbose:
-            print(f"  Dice: {metrics['dice']:.4f}")
+            print(f"  Dice (volumetric): {metrics['dice']:.4f}")
+            if 'dice_per_slice_mean' in metrics:
+                print(f"  Dice (per-slice mean): {metrics['dice_per_slice_mean']:.4f} ± {metrics['dice_per_slice_std']:.4f}")
             print(f"  Precision: {metrics['precision']:.4f}")
             print(f"  Recall: {metrics['recall']:.4f}")
             print(f"  F1: {metrics['f1']:.4f}")
@@ -312,9 +383,15 @@ def main():
     # Create results DataFrame
     df = pd.DataFrame(results)
     
+    # Remove per_slice_values from DataFrame (too large for CSV)
+    if 'dice_per_slice_values' in df.columns:
+        df = df.drop(columns=['dice_per_slice_values'])
+    
     # Reorder columns
-    cols = ['subject_id', 'dice', 'precision', 'recall', 'f1', 
+    base_cols = ['subject_id', 'dice', 'precision', 'recall', 'f1', 
             'specificity', 'gt_volume', 'pred_volume']
+    extra_cols = ['dice_per_slice_mean', 'dice_per_slice_std', 'num_nonempty_slices']
+    cols = base_cols + [c for c in extra_cols if c in df.columns]
     df = df[cols]
     
     # Save results
@@ -326,12 +403,15 @@ def main():
     print("Summary Statistics")
     print("="*50)
     
-    for metric in ['dice', 'precision', 'recall', 'f1', 'specificity']:
+    for metric in ['dice', 'dice_per_slice_mean', 'precision', 'recall', 'f1', 'specificity']:
+        if metric not in df.columns:
+            continue
         mean_val = df[metric].mean()
         std_val = df[metric].std()
         min_val = df[metric].min()
         max_val = df[metric].max()
-        print(f"{metric.capitalize():12s}: {mean_val:.4f} ± {std_val:.4f} "
+        label = metric.replace('_', ' ').capitalize()
+        print(f"{label:20s}: {mean_val:.4f} ± {std_val:.4f} "
               f"(min: {min_val:.4f}, max: {max_val:.4f})")
     
     print("="*50)

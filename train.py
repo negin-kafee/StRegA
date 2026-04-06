@@ -15,9 +15,11 @@ from torchvision import transforms
 from helpers import kl_loss_fn, rec_loss_fn, geco_beta_update, get_ema, get_square_mask
 
 def train(model, train_loader, validation_loader, num_epochs, optimizer, scaler, device):
+    global ce_factor, beta, theta, use_geco, vae_loss_ema, input_size, save_path, trainID, mood_val_loss
+    
     for epoch in range(num_epochs):
         model.train()
-        print('Epoch ' + str(epoch) + ': Train')
+        print('Epoch ' + str(epoch) + ': Train')   
         for i, data in enumerate(train_loader):
             img = data
             
@@ -89,7 +91,7 @@ def train(model, train_loader, validation_loader, num_epochs, optimizer, scaler,
             print("Epoch: ", epoch, ", i: ", i, ", Training loss: ", loss)
 
         checkpoint = {
-            'state_dict': model.state_dict(),
+            'state_dict': model.module.state_dict() if hasattr(model, 'module') else model.state_dict(),
             'optimizer': optimizer.state_dict(),
             'AMPScaler': scaler.state_dict()
         }

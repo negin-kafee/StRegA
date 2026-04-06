@@ -26,6 +26,14 @@ model = VAE(input_size=input_size, z_dim=z_dim, fmap_sizes=model_feature_map_siz
 model.d = d
 model.to(device)
 
+# Use DataParallel if multiple GPUs available
+n_gpus = torch.cuda.device_count()
+if n_gpus > 1:
+    print(f"Using DataParallel with {n_gpus} GPUs")
+    model = nn.DataParallel(model)
+    # Preserve the 'd' attribute for the wrapped model
+    model.d = d
+
 lr = 1e-4
 optimizer = Adam(model.parameters(), lr=lr)
 scaler = GradScaler()

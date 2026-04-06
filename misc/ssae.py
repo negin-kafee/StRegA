@@ -38,7 +38,7 @@ num_workers=0
 batch_size = 16
 log_freq = 10
 checkpoint2load = False
-checkpoint = r'/scratch/sagrawal/cevae_seg_ixi_t1_t2_pd_mood_noaug/cevae_seg_ixi_t1_t2_pd_mood_noaug-epoch-44.pth.tar'
+checkpoint = r'checkpoints/cevae_seg_ixi_t1_t2_pd_mood_noaug-epoch-44.pth.tar'
 useCuda = True
 
 ixi_t1_indices = list(range(100,350))
@@ -51,13 +51,13 @@ ixi_t2_eval_indices = list(range(30,50))
 ixi_proton_eval_indices = list(range(30,50))
 mood_t1_eval_indices = list(range(30,50))
 
-ixi_t1_train = r"/project/ptummala/ixi/ixi_t1_segmented_581_3D.hdf5"
-ixi_t2_train = r"/project/ptummala/ixi/ixi_t2_segmented_578_3D.hdf5"
-ixi_proton_train = r"/project/ptummala/ixi/ixi_pd_segmented_578_3D.hdf5"
-mood_t1_train = r"/project/ptummala/moods/mood_t1_seg.h5"
+ixi_t1_train = r"data/ixi_t1_segmented_581_3D.hdf5"
+ixi_t2_train = r"data/ixi_t2_segmented_578_3D.hdf5"
+ixi_proton_train = r"data/ixi_pd_segmented_578_3D.hdf5"
+mood_t1_train = r"data/mood_t1_seg.h5"
 preload_h5 = False
 
-save_path = r'/scratch/ptummala/ssvae'
+save_path = r'checkpoints/ssvae'
 
 #Training params
 trainID="SSCVAE-1" #ceVAE2D_seg_ixi_mood
@@ -93,7 +93,7 @@ torch.backends.cudnn.deterministic = True
 torch.backends.cudnn.benchmark = False
 
 if __name__ == "__main__" :
-    wandb.init(project='anomaly', entity='s9chroma')
+    wandb.init(project='strega', entity=None)
     wandb.watch(model)
     config = wandb.config
     config.learning_rate = learning_rate

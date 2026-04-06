@@ -46,14 +46,14 @@ ixi_t2_eval_indices = list(range(30,50))
 ixi_proton_eval_indices = list(range(30,50))
 mood_t1_eval_indices = list(range(30,50))
 
-ixi_t1_train = r"/nfs1/sagrawal/IXI/ixi_t1_segmented_581_3D.hdf5"
-ixi_t2_train = r"/nfs1/sagrawal/IXI/ixi_t2_segmented_578_3D.hdf5"
-ixi_proton_train = r"/nfs1/sagrawal/IXI/ixi_pd_segmented_578_3D.hdf5"
-mood_t1_train = r"/nfs1/sagrawal/Data/Project_Anomaly/mood_t1_seg.h5"
+ixi_t1_train = r"data/ixi_t1_segmented_581_3D.hdf5"
+ixi_t2_train = r"data/ixi_t2_segmented_578_3D.hdf5"
+ixi_proton_train = r"data/ixi_pd_segmented_578_3D.hdf5"
+mood_t1_train = r"data/mood_t1_seg.h5"
 preload_h5 = False
 
-log_path = r'/scratch/ptummala/Logs/gmvae'
-save_path = r'/scratch/ptummala/Saved/gmvae'
+log_path = r'logs/gmvae'
+save_path = r'checkpoints/gmvae'
 
 #Training params
 trainID="GMVAE"
@@ -223,7 +223,7 @@ class GMVAE_Trainer():
         self.restore_steps = 0
         self.tv_lambda = -1.0
         
-        wandb.init(project='anomaly', entity='s9chroma')
+        wandb.init(project='strega', entity=None)
         wandb.watch(self.model)
         config = wandb.config
         config.learning_rate = learning_rate
