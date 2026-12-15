@@ -50,7 +50,8 @@ from torchio import transforms
 DEFAULT_ANOMALY_THRESHOLD = 0.01
 
 
-def load_model_from_checkpoint(checkpoint_path, device, checkpoint_format='pth.tar'):
+def load_model_from_checkpoint(checkpoint_path, device, checkpoint_format='pth.tar',
+                               fmap_sizes=(16, 64, 256, 1024), z_dim=1024):
     """
     Load model from a local checkpoint file.
     
@@ -70,9 +71,8 @@ def load_model_from_checkpoint(checkpoint_path, device, checkpoint_format='pth.t
     else:
         # Training checkpoint with state_dict
         input_size = (1, 256, 256)
-        z_dim = 1024
-        model_feature_map_sizes = (16, 64, 256, 1024)
-        
+        model_feature_map_sizes = tuple(fmap_sizes)
+
         model = VAE(
             input_size=input_size,
             z_dim=z_dim,
@@ -232,10 +232,20 @@ def detect_anomalies(model, volume, device, area_threshold=256,
             reconstruction, _ = model(volume_norm)
     
     reconstruction = reconstruction.float()
-    
-    # Calculate difference (reconstruction error)
-    diff_map = (reconstruction.cpu().numpy() - volume_norm.cpu().numpy())
-    
+
+    # ---- A/B bug-fix toggle (B1: residual sign) ---------------------------
+    # Default (env unset): keep original behavior `recon - input` (matches current
+    # repo state and any previously published numbers tied to it).
+    # STREGA_BUGFIX=1 (or STREGA_FIX_RESIDUAL=1): use `input - recon`, which is the
+    # correct sign for ceVAE anomaly detection on hyper-intense lesions
+    # (under-reconstruction => input > recon => positive residual).
+    _bugfix_all = os.environ.get("STREGA_BUGFIX", "0") in ("1", "true", "True")
+    _fix_residual = _bugfix_all or os.environ.get("STREGA_FIX_RESIDUAL", "0") in ("1", "true", "True")
+    if _fix_residual:
+        diff_map = (volume_norm.cpu().numpy() - reconstruction.cpu().numpy())
+    else:
+        diff_map = (reconstruction.cpu().numpy() - volume_norm.cpu().numpy())
+
     # Post-processing pipeline
     # 1. Keep only positive differences (under-reconstruction indicates anomaly)
     m_diff_mask = diff_map.copy()
@@ -244,14 +254,17 @@ def detect_anomalies(model, volume, device, area_threshold=256,
     # 2. Initial thresholding using configurable threshold
     m_diff_mask[m_diff_mask > anomaly_threshold] = 1
     
-    # 3. Otsu thresholding for adaptive binarization
-    if m_diff_mask.max() > 0:
-        val = filters.threshold_otsu(m_diff_mask)
-        thr = m_diff_mask > val
-    else:
-        thr = m_diff_mask > 0
+    # 3. Otsu thresholding for adaptive binarization (per-slice, matching paper)
+    thr = np.zeros_like(m_diff_mask, dtype=bool)
+    for i in range(m_diff_mask.shape[0]):
+        slc = m_diff_mask[i, 0]
+        if slc.max() > 0:
+            try:
+                val = filters.threshold_otsu(slc)
+                thr[i, 0] = slc > val
+            except ValueError:
+                thr[i, 0] = slc > 0
     thr = thr.astype(float)
-    thr[thr < 0] = 0
     
     # 4. Morphological opening to remove small false positives
     final = np.zeros_like(thr)
@@ -262,7 +275,25 @@ def detect_anomalies(model, volume, device, area_threshold=256,
         ).astype(float)
     
     # 5. Remove detections outside brain mask
-    brain_mask = volume_norm.cpu().numpy() > 0
+    # B2 toggle: original computes mask from `volume_norm > 0` (post `(x-min)/max`),
+    # which captures most of the air after normalization. With STREGA_BUGFIX=1 (or
+    # STREGA_FIX_BRAIN_MASK=1), compute the mask from the raw input volume and
+    # apply a binary opening to suppress single-voxel speckle.
+    _fix_mask = _bugfix_all or os.environ.get("STREGA_FIX_BRAIN_MASK", "0") in ("1", "true", "True")
+    if _fix_mask:
+        raw_np = volume.cpu().numpy()
+        brain_mask = raw_np > 0
+        # 2D opening per slice (axis 0 is N_slices)
+        try:
+            from scipy import ndimage as _ndi
+            opened = np.zeros_like(brain_mask)
+            for i in range(brain_mask.shape[0]):
+                opened[i, 0] = _ndi.binary_opening(brain_mask[i, 0], iterations=2)
+            brain_mask = opened
+        except Exception:
+            pass  # fall back to un-opened raw>0 mask
+    else:
+        brain_mask = volume_norm.cpu().numpy() > 0
     final[~brain_mask] = 0
     
     return final, diff_map, reconstruction.cpu().numpy()
@@ -308,15 +339,21 @@ def detect_anomalies_wrapped(model, volume, device, area_threshold, anomaly_thre
                 reconstruction, _ = model(volume_norm)  # Regular model returns tuple
     
     reconstruction = reconstruction.float()
-    
-    # Calculate difference (reconstruction error)
-    diff_map = (reconstruction.cpu().numpy() - volume_norm.cpu().numpy())
-    
+
+    # ---- A/B bug-fix toggle (B1: residual sign) ---------------------------
+    # Mirrors the toggle in detect_anomalies(). See that function for rationale.
+    _bugfix_all_w = os.environ.get("STREGA_BUGFIX", "0") in ("1", "true", "True")
+    _fix_residual_w = _bugfix_all_w or os.environ.get("STREGA_FIX_RESIDUAL", "0") in ("1", "true", "True")
+    if _fix_residual_w:
+        diff_map = (volume_norm.cpu().numpy() - reconstruction.cpu().numpy())
+    else:
+        diff_map = (reconstruction.cpu().numpy() - volume_norm.cpu().numpy())
+
     # Post-processing pipeline
     m_diff_mask = diff_map.copy()
     m_diff_mask[m_diff_mask < 0] = 0
     m_diff_mask[m_diff_mask > anomaly_threshold] = 1
-    
+
     if m_diff_mask.max() > 0:
         val = filters.threshold_otsu(m_diff_mask)
         thr = m_diff_mask > val
@@ -324,7 +361,7 @@ def detect_anomalies_wrapped(model, volume, device, area_threshold, anomaly_thre
         thr = m_diff_mask > 0
     thr = thr.astype(float)
     thr[thr < 0] = 0
-    
+
     # Morphological opening
     final = np.zeros_like(thr)
     for i in range(thr.shape[0]):
@@ -332,11 +369,24 @@ def detect_anomalies_wrapped(model, volume, device, area_threshold, anomaly_thre
             thr[i, 0].astype(bool), 
             area_threshold=area_threshold
         ).astype(float)
-    
-    # Remove detections outside brain mask
-    brain_mask = volume_norm.cpu().numpy() > 0
+
+    # ---- A/B bug-fix toggle (B2: brain mask source) -----------------------
+    _fix_mask_w = _bugfix_all_w or os.environ.get("STREGA_FIX_BRAIN_MASK", "0") in ("1", "true", "True")
+    if _fix_mask_w:
+        raw_np = volume.cpu().numpy()
+        brain_mask = raw_np > 0
+        try:
+            from scipy import ndimage as _ndi
+            opened = np.zeros_like(brain_mask)
+            for i in range(brain_mask.shape[0]):
+                opened[i, 0] = _ndi.binary_opening(brain_mask[i, 0], iterations=2)
+            brain_mask = opened
+        except Exception:
+            pass
+    else:
+        brain_mask = volume_norm.cpu().numpy() > 0
     final[~brain_mask] = 0
-    
+
     return final, diff_map, reconstruction.cpu().numpy()
 
 

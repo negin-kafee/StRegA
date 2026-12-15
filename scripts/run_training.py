@@ -220,6 +220,8 @@ def main():
                         help='Validation split ratio')
     parser.add_argument('--z_dim', type=int, default=1024,
                         help='Latent dimension')
+    parser.add_argument('--fmap_sizes', type=int, nargs='+', default=[16, 64, 256, 1024],
+                        help='Encoder/decoder feature-map sizes per block')
     parser.add_argument('--ce_factor', type=float, default=0.5,
                         help='Context encoding factor (0-1)')
     parser.add_argument('--beta', type=float, default=0.01,
@@ -351,7 +353,8 @@ def main():
     # Create model
     print("Creating model...", flush=True)
     input_size = (1, 256, 256)
-    model_feature_map_sizes = (16, 64, 256, 1024)
+    model_feature_map_sizes = tuple(args.fmap_sizes)
+    print(f"  fmap_sizes={model_feature_map_sizes}  z_dim={args.z_dim}", flush=True)
     
     model = VAE(
         input_size=input_size,

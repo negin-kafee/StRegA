@@ -63,6 +63,10 @@ def main():
     parser.add_argument('--checkpoint_format', type=str, default='pth.tar',
                         choices=['pth.tar', 'ptrh'],
                         help='Checkpoint format: pth.tar (training checkpoint) or ptrh (saved model)')
+    parser.add_argument('--fmap_sizes', type=int, nargs='+', default=[16, 64, 256, 1024],
+                        help='Encoder/decoder feature-map sizes per block (must match training)')
+    parser.add_argument('--z_dim', type=int, default=1024,
+                        help='Latent dimension (must match training)')
     parser.add_argument('--device', '-d', type=str, default='cuda:0',
                         help='Device to run inference on (default: cuda:0)')
     parser.add_argument('--area_threshold', type=int, default=256,
@@ -146,7 +150,8 @@ def main():
     # Load model
     if args.checkpoint:
         print(f"Loading model from checkpoint: {args.checkpoint}")
-        model = load_model_from_checkpoint(args.checkpoint, device, args.checkpoint_format)
+        model = load_model_from_checkpoint(args.checkpoint, device, args.checkpoint_format,
+                                           fmap_sizes=tuple(args.fmap_sizes), z_dim=args.z_dim)
     else:
         model = load_model_from_huggingface(device)
     
